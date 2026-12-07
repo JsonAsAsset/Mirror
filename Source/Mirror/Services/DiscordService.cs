@@ -19,10 +19,7 @@ public class DiscordService : IService
         Timestamps = new Timestamps { Start = DateTime.UtcNow },
         Assets = new Assets 
         {
-            LargeImageKey = "logo",
-            
-            SmallImageText = $"{VERSION}",
-            SmallImageKey = $"small_image",
+            LargeImageKey = "logo"
         },
         Buttons =
         [

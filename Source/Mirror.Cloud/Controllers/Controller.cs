@@ -301,6 +301,15 @@ public partial class CloudApiController : ControllerBase
         provider.TryLoadPackageObject(path, export: out var localObject);
         provider.TryLoadPackage(path, out var package);
 
+        /* An anim blueprint keeps the values it folded out of its nodes after its default object's
+         * properties, and they are only read once the right reader is reached */
+        if (Objects.USchemaAligned.WithFoldedConstants(provider, path, package) is { } reread && !ReferenceEquals(reread, package))
+        {
+            package = reread;
+            localObject = null;
+            provider.TryLoadPackageObject(path, export: out localObject);
+        }
+
         /* One path can be mounted from several containers, and the one that wins is simply whichever
          * mounted last. Editor-side containers (UEFN ships one) carry the uncooked package: it reads
          * back fine, it just has no platform data, so the texture comes out 0x0 with no pixels.
@@ -421,7 +430,7 @@ public partial class CloudApiController : ControllerBase
              * still just its properties */
             UVectorFieldStatic vectorField when contentType == "application/octet-stream" => ProcessVectorField(vectorField),
             UTexture texture => ProcessTexture(texture, contentType!),
-            USoundWave wave => ProcessSoundWave(wave),
+            USoundWave wave => ProcessSoundWave(wave, path, provider, package),
             _ => HandleRawExport(path, provider, package)
         };
     }
@@ -477,7 +486,7 @@ public partial class CloudApiController : ControllerBase
             return File(mipData, contentType);
         }
 
-        var textureData = texture.Decode();
+        var textureData = texture.Decode(new ExportOptions());
         if (textureData is null)
         {
             /* Named rather than written out.
@@ -497,7 +506,7 @@ public partial class CloudApiController : ControllerBase
             });
         }
 
-        return File(textureData.Encode(ETextureFormat.Png, false, out _), "image/png");
+        return File(textureData.Encode(new ExportOptions(textureFormat: ETextureFormat.Png, exportHdrTexturesAsHdr: false), out _), "image/png");
     }
 
     /* Return the source volume of a vector field, one FFloat16Color per voxel */
@@ -519,7 +528,7 @@ public partial class CloudApiController : ControllerBase
     }
 
     /* Return a sound wave file format */
-    private ActionResult ProcessSoundWave(USoundWave wave)
+    private ActionResult ProcessSoundWave(USoundWave wave, string path, BaseProvider provider, IPackage? package = null)
     {
         var shouldDecompress = MainProfile?.AudioFormat != EAudioFormatType.Raw;
 
@@ -527,12 +536,9 @@ public partial class CloudApiController : ControllerBase
 
         if (data is null || string.IsNullOrEmpty(audioFormat))
         {
-            return Conflict(new
-            {
-                errored = true,
-                exceptionstring = "Invalid audio data, returned raw export as json",
-                exports = new[] { wave }
-            });
+            /* A MetaSound is a sound wave with a graph where its samples would be, so there is
+             * nothing to decode. Served as an export instead. */
+            return HandleRawExport(path, provider, package);
         }
 
         return File(data, AudioUtilities.MimeTypeFor(audioFormat));
@@ -742,6 +748,16 @@ public partial class CloudApiController : ControllerBase
         foreach (var profile in SecondaryBaseProfiles)
         {
             if (ReferenceEquals(profile.Provider, provider))
+            {
+                return profile.EditorMappings;
+            }
+        }
+
+        /* Every loaded build, not the two the app shows. A build named in the path is neither,
+         * and its editor segment read against cooked mappings is turned down. */
+        foreach (var profile in EnumerateBuilds?.Invoke() ?? [])
+        {
+            if (profile.IsInitialized && ReferenceEquals(profile.Provider, provider))
             {
                 return profile.EditorMappings;
             }

@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
 using CUE4Parse.ACL;
 using CUE4Parse.UE4.Assets.Exports.Animation;
@@ -100,9 +100,11 @@ public partial class CloudApiController
         /* Named by the sequence, handed in, or worked out here for the ones that name nothing usable */
         var baseOverride = ResolveBaseOverride(profile.Provider, @base) ?? ResolveKnownBase(profile, animSequence, path);
 
+        UAnimSequence? builtOver = null;
+
         if (IsAdditive(animSequence))
         {
-            byBone = ToAbsolute(profile, animSequence, skeleton, byBone, depth: 0, baseOverride);
+            byBone = ToAbsolute(profile, animSequence, skeleton, byBone, depth: 0, baseOverride, out builtOver);
         }
 
         var trackEntries = new List<AnimationTrack>(byBone.Count);
@@ -130,9 +132,16 @@ public partial class CloudApiController
             refPoseType = animSequence.RefPoseType.ToString(),
             refFrameIndex = animSequence.RefFrameIndex,
             refPoseSequence = animSequence.RefPoseSeq?.GetPathName(),
-            retargetSource = animSequence.RetargetSource.Text,
+            /* The rig the keys are in. A difference built back up over its base comes out in the
+             * base's rig rather than its own, and reading it against its own stretches every bone
+             * by whatever the two rigs differ by. */
+            retargetSource = (builtOver ?? animSequence).RetargetSource.Text,
 
             skeleton = skeleton.GetPathName(),
+
+            /* Which reader the keys came out of, since ACL and the engine's own formats are decoded
+             * by different code and a key that looks wrong can only be traced knowing which */
+            codec = animSequence.CompressedDataStructure?.GetType().Name,
 
             /* Nothing was kept of what this one was a difference from: it names itself, so the
              * animation it was authored against is gone and can only be supplied from the other
@@ -180,7 +189,8 @@ public partial class CloudApiController
 
         var atomKeys = new FTransform[numTracks * numSamples];
 
-        fixed (FTransform* refPosePtr = skeleton.ReferenceSkeleton.FinalRefBonePose)
+        /* As cooked, since a track left out of the cook is the pose the engine itself keeps */
+        fixed (FTransform* refPosePtr = skeleton.ReferenceSkeleton.RawRefBonePose)
         fixed (FTrackToSkeletonMap* trackMapPtr = trackMap)
         fixed (FTransform* atomKeysPtr = atomKeys)
         {
@@ -665,10 +675,12 @@ public partial class CloudApiController
      * A difference only names the bones it changes. Every bone the base animation moves is in the
      * result too, moving the way the base moves it, or the sequence would come out holding still
      * everywhere the difference had nothing to say. */
-    private static Dictionary<int, DecodedTrack> ToAbsolute(BaseProfile profile, UAnimSequence animSequence, USkeleton skeleton, Dictionary<int, DecodedTrack> deltas, int depth, UAnimSequence? baseOverride = null)
+    private static Dictionary<int, DecodedTrack> ToAbsolute(BaseProfile profile, UAnimSequence animSequence, USkeleton skeleton, Dictionary<int, DecodedTrack> deltas, int depth, UAnimSequence? baseOverride, out UAnimSequence? builtOver)
     {
+        builtOver = null;
+
         var numFrames = Math.Max(1, animSequence.NumFrames);
-        var refBonePose = skeleton.ReferenceSkeleton.FinalRefBonePose;
+        var refBonePose = skeleton.ReferenceSkeleton.RawRefBonePose;
 
         var baseByBone = new Dictionary<int, DecodedTrack>();
         var baseFrames = 1;
@@ -708,8 +720,12 @@ public partial class CloudApiController
                         if (IsAdditive(refSeq) && depth < MaxAdditiveDepth)
                         {
                             baseByBone = ToAbsolute(profile, refSeq, skeleton, baseByBone, depth + 1,
-                                ResolveKnownBase(profile, refSeq, PathOf(refSeq)));
+                                ResolveKnownBase(profile, refSeq, PathOf(refSeq)), out _);
                         }
+
+                        /* Built back up out of this one, so its keys are in this one's rig and not
+                         * the difference's own */
+                        builtOver = refSeq;
 
                         baseFrames = Math.Max(1, refSeq.NumFrames);
                         /* A base handed in for a sequence that named itself is the animation it
@@ -809,7 +825,7 @@ public partial class CloudApiController
         var numFrames = Math.Max(1, animSequence.NumFrames);
 
         var boneInfo = skeleton.ReferenceSkeleton.FinalRefBoneInfo;
-        var refBonePose = skeleton.ReferenceSkeleton.FinalRefBonePose;
+        var refBonePose = skeleton.ReferenceSkeleton.RawRefBonePose;
         var boneCount = Math.Min(boneInfo.Length, refBonePose.Length);
 
         /* What the difference names, what the base names, and everything hanging off a bone the

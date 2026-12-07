@@ -51,7 +51,7 @@ public partial class CloudApiController
     }
 
     [HttpGet("schema")]
-    public ActionResult GetSchema(string? type)
+    public ActionResult GetSchema(string? type, bool? cooked)
     {
         if (!IsBaseProfileReady || MainProfile is null) return NotInitializedResponse;
 
@@ -62,7 +62,17 @@ public partial class CloudApiController
             numericErrorCode = 1004
         });
 
-        var mappings = MainProfile.Provider.MappingsContainer?.MappingsForGame;
+        var asked = RouteBuild(out var routeError) ?? MainProfile;
+
+        if (routeError is not null) return routeError;
+
+        /* The editor copy by default, since that is the one an editor saved package is read
+         * through and the only one an editor only property is in. Pass cooked=true for the other. */
+        var editor = EditorSchemaFor(asked.Provider);
+
+        var container = cooked == true ? asked.Provider.MappingsContainer : editor ?? asked.Provider.MappingsContainer;
+
+        var mappings = container?.MappingsForGame;
 
         if (mappings is null || !mappings.Types.TryGetValue(type, out var schema))
         {
@@ -96,7 +106,9 @@ public partial class CloudApiController
 
         return new JsonResult(new
         {
-            mappings = MainProfile.LoadedMappingsFile,
+            build = asked.Name,
+            mappings = asked.LoadedMappingsFile,
+            editorSchema = editor is not null,
             name = schema.Name,
             super = schema.SuperType,
             count = schema.PropertyCount,

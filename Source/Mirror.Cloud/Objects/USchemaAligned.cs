@@ -1,4 +1,7 @@
 using CUE4Parse.UE4.Assets.Exports;
+using CUE4Parse.FileProvider;
+using CUE4Parse.UE4.Assets;
+using CUE4Parse.UE4.Assets.Objects;
 using CUE4Parse.UE4.Assets.Objects.Unversioned;
 using CUE4Parse.UE4.Assets.Readers;
 using CUE4Parse.UE4.Objects.UObject;
@@ -41,6 +44,88 @@ public class USchemaAligned : UObject
         }
 
         base.Deserialize(Ar, validPos);
+
+        try
+        {
+            ReadFoldedConstants(Ar, validPos);
+        }
+        catch (Exception e)
+        {
+            Log.Warning("Could not read the folded constants of {0}: {1}", ExportType, e.Message);
+        }
+    }
+
+    private void ReadFoldedConstants(FAssetArchive Ar, long validPos)
+    {
+        if (SerializedSparseClassData is not null) return;
+        if (!Flags.HasFlag(EObjectFlags.RF_ClassDefaultObject)) return;
+        if (Ar.Owner is null || Ar.Position >= validPos) return;
+
+        if (Ar.Owner.GetExportOrNull<UScriptStruct>(ConstantsStructName) is not { } shape) return;
+
+        var from = Ar.Position;
+
+        for (var step = -256; step <= 1200; step++)
+        {
+            var at = from + step;
+
+            if (at < 0 || at >= validPos) continue;
+
+            try
+            {
+                Ar.Position = at;
+
+                var read = new FStructFallback(Ar, shape);
+
+                if (Ar.Position != validPos) continue;
+
+                SerializedSparseClassDataStruct = shape;
+                SerializedSparseClassData = read;
+
+                return;
+            }
+            catch
+            {
+                /* Landing anywhere but the start reads nonsense, which is how a wrong start is told
+                 * from the right one */
+            }
+        }
+
+        Ar.Position = from;
+    }
+
+    /* The compiler always names it this, so it is what the package is asked for */
+    private const string ConstantsStructName = "AnimBlueprintGeneratedConstantData";
+
+    private static readonly HashSet<string> Named = [];
+
+    public static IPackage? WithFoldedConstants(AbstractFileProvider provider, string path, IPackage? package)
+    {
+        if (package is null) return null;
+
+        string? said = null;
+
+        foreach (var held in package.ExportsLazy)
+        {
+            if (held.Value is not { } one) continue;
+            if (!one.Flags.HasFlag(EObjectFlags.RF_ClassDefaultObject)) continue;
+            if (one is USchemaAligned || one.SerializedSparseClassData is not null) continue;
+
+            var type = one.ExportType;
+
+            lock (Named)
+            {
+                if (!Named.Add(type)) continue;
+            }
+
+            ObjectTypeRegistry.RegisterClass(type, typeof(USchemaAligned));
+
+            said = type;
+        }
+
+        if (said is null) return package;
+
+        return provider.TryLoadPackage(path, out var again) ? again : package;
     }
 
     private void Align(FAssetArchive Ar)

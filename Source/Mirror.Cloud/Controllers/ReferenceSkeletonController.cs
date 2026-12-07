@@ -46,7 +46,8 @@ public partial class CloudApiController
         }
 
         var info = referenceSkeleton.FinalRefBoneInfo;
-        var pose = referenceSkeleton.FinalRefBonePose;
+        /* As cooked: what is rebuilt from this applies bone scale itself */
+        var pose = referenceSkeleton.RawRefBonePose;
 
         if (info is not { Length: > 0 } || pose is null || pose.Length != info.Length)
         {
